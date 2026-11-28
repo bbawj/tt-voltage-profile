@@ -12,12 +12,18 @@ PROJECT_SOURCES += ro.sv
 PROJECT_SOURCES += inv.sv
 PROJECT_SOURCES += waster_array.sv
 PROJECT_SOURCES += waster_array_sel.sv
+PROJECT_SOURCES += tdc.sv
+PROJECT_SOURCES += pulse_gen.sv
+PROJECT_SOURCES += delay.sv
+PROJECT_SOURCES += carry_chain.sv
 
 ifneq ($(GATES),yes)
 
 # RTL simulation:
+PROJECT_SOURCES += full_adder.sv
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+COMPILE_ARGS    += -DSIM
 
 else ifeq ($(TIMING), yes)
 

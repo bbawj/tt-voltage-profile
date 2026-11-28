@@ -20,6 +20,15 @@ module carry_chain #(
   genvar i;
   generate
     for (i = 0; i < N; i = i + 1) begin
+`ifdef SIM
+      full_adder fa (
+          .a(1'b0),
+          .b(1'b1),
+          .cin(cout[i]),
+          .sum(),
+          .cout(cout[i+1])
+      );
+`else
       gf180mcu_fd_sc_mcu7t5v0__addf_1 fa (
           .A (1'b0),
           .B (1'b1),
@@ -27,6 +36,7 @@ module carry_chain #(
           .S (),
           .CO(cout[i+1])
       );
+`endif
     end
   endgenerate
 

@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: © 2026 Brendan Ang
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import os
+import re
+from pathlib import Path
 
 import cocotb
 from cocotb.clock import Clock, Timer
@@ -13,6 +16,27 @@ TIMING = os.environ.get("TIMING") == "yes"
 TDC_EN = 1 << 1
 TDC_EN_SEL = 1 << 2
 WASTER_EN = 1 << 3
+
+# Cocotb can't read params from the flattened gate-level netlist (parameters
+# don't survive synthesis, and every test here only runs in GATES=yes mode), so
+# derive it from src/tdc.sv's declaration instead of re-hardcoding the stage
+# count here and risking the two drifting apart.
+_TDC_V = Path(__file__).parent.parent / "src" / "tdc.sv"
+_m = re.search(r"localparam\s+integer\s+N\s*=\s*(\d+)", _TDC_V.read_text())
+assert _m, "could not find TDC_STAGES default in src/tdc.sv"
+TDC_STAGES = int(_m.group(1))
+CW = math.ceil(math.log2(TDC_STAGES + 1))  # matches tdc.sv's $clog2(N+1)
+
+# project.v hardwires `.hamming_weight(uio_out[5:0])` - a fixed 6-bit connection -
+# regardless of TDC_STAGES. That's only correct while CW == 6 (true for the
+# current default of 50, since $clog2(51) == 6). If TDC_STAGES ever changes to a
+# value where this no longer holds, project.v's port wiring needs to change too.
+assert CW == 6, (
+    f"TDC_STAGES={TDC_STAGES} gives CW={CW}, but src/project.v hardwires "
+    f"hamming_weight to uio_out[5:0] (6 bits) - update that port connection's "
+    f"width before changing TDC_STAGES"
+)
+HAMMING_WEIGHT_MASK = (1 << CW) - 1
 
 
 class TB:
@@ -37,7 +61,7 @@ class TB:
         await RisingEdge(self.dut.clk)
 
 
-@cocotb.test(skip=not (GATES and TIMING))
+@cocotb.test(skip=not GATES)
 async def test_counter_increments(dut):
     tb = TB(dut)
     await tb.reset()
@@ -83,12 +107,14 @@ async def test_waster_oscillates(dut):
         )
 
 
-@cocotb.test(skip=not (GATES and TIMING))
+@cocotb.test(skip=not GATES)
 async def test_tdc_counter(dut):
     tb = TB(dut)
     await tb.reset()
 
-    assert dut.uio_oe.value != 0, "sanity check failed, the design should output uio"
+    assert dut.uio_oe.value.to_unsigned() == 0b0111_1111, (
+        "uio_oe should match project.v's hardwired assign uio_oe = 8'b01111111"
+    )
 
     dut.ui_in.value = WASTER_EN
     await ClockCycles(dut.clk, 32)
@@ -114,6 +140,11 @@ async def test_tdc_delay_element(dut):
     has reached fewer taps, so the hamming weight should be lower with the
     delay element enabled. Only meaningful with real gate delays (GL +
     SDF timing), same as test_waster_oscillates.
+
+    TDC_STAGES (src/project.v) is capped at 50 taps rather than running the
+    chain out to 64: nominal-corner sim puts the per-stage delay at ~0.8 ns
+    with a Hamming weight around ~28, and a 64-tap chain would push cell
+    utilization past 80%, so 50 is kept for placement margin.
     """
     tb = TB(dut)
     await tb.reset()
@@ -123,9 +154,9 @@ async def test_tdc_delay_element(dut):
         dut.ui_in.value = 0
         await RisingEdge(dut.clk)
         dut.ui_in.value = TDC_EN | TDC_EN_SEL
-        # N=63 taps to shift out serially, plus margin for the TDC to settle.
-        await ClockCycles(dut.clk, 70)
-        weight = dut.uio_out.value.to_unsigned() & 0x3F
+        # TDC_STAGES taps to shift out serially, plus margin for the TDC to settle.
+        await ClockCycles(dut.clk, TDC_STAGES + 20)
+        weight = dut.uio_out.value.to_unsigned() & HAMMING_WEIGHT_MASK
         dut.ui_in.value = 0
         await ClockCycles(dut.clk, 2)
         return weight
@@ -133,8 +164,87 @@ async def test_tdc_delay_element(dut):
     weight_no_delay = await run_tdc(delay_en=False)
     weight_with_delay = await run_tdc(delay_en=True)
 
-    assert 0 < weight_with_delay < weight_no_delay < 63, (
+    assert 0 < weight_with_delay < weight_no_delay < TDC_STAGES, (
         f"enabling delay_en_i should shift the edge later and reduce the "
         f"hamming weight sampled next cycle: no-delay={weight_no_delay}, "
         f"with-delay={weight_with_delay}"
     )
+
+
+@cocotb.test()
+async def test_tdc_done(dut):
+    """tdc_'s `done` output is wired out to uio_out[6] in project.v, so it's
+    checked here straight off the pin (bit 0x40 of uio_out) rather than via
+    the tb.v hierarchical tap - this now runs in RTL sim too, not just GATES.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 0
+    await RisingEdge(dut.clk)
+    dut.ui_in.value = TDC_EN | TDC_EN_SEL
+    await RisingEdge(dut.clk)
+
+    for _ in range(TDC_STAGES - 1):
+        assert (dut.uio_out.value.to_unsigned() &
+                0x40) == 0, "done should stay low during the counting window"
+        await RisingEdge(dut.clk)
+
+    await ClockCycles(dut.clk, 5)
+    assert (dut.uio_out.value.to_unsigned() & 0x40) != 0, (
+        f"done should assert once the counter reaches TDC_STAGES={TDC_STAGES}"
+    )
+
+
+@cocotb.test()
+async def test_tdc_retrigger_restarts_count(dut):
+    """Retriggering en_i mid-count (a second rising edge before the first count
+    finishes) should restart cleanly: tdc.sv's `pulse` branch unconditionally
+    resets counter/hamming_weight/done regardless of the prior count's state.
+    `done` is read straight off uio_out[6] (project.v), same as test_tdc_done.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 0
+    await RisingEdge(dut.clk)
+    dut.ui_in.value = TDC_EN | TDC_EN_SEL
+    await ClockCycles(dut.clk, TDC_STAGES // 4)
+    assert (dut.uio_out.value.to_unsigned() &
+            0x40) == 0, "should still be counting, not done yet"
+
+    # Retrigger: drop en_i low for one cycle, then raise it again.
+    dut.ui_in.value = 0
+    await RisingEdge(dut.clk)
+    dut.ui_in.value = TDC_EN | TDC_EN_SEL
+    await RisingEdge(dut.clk)
+
+    assert (dut.uio_out.value.to_unsigned() & 0x40) == 0, (
+        "retrigger should restart the count, not finish early"
+    )
+
+
+@cocotb.test(skip=not GATES)
+async def test_wasters_2_enable_gating(dut):
+    """wasters_2's registered enable (en[0], tapped as wasters_2_en in tb.v,
+    one clock behind en_i) should equal ui_in[7] & waster_en, matching
+    project.v's hardwired gating. Checked in isolation here since wasters_1's
+    sel_i mux (ui_in[7] ? 3'b111 : ui_in[6:4]) forces group 1 fully on
+    whenever ui_in[7]=1, so group 2 can never be exercised alone through the
+    chip's external pins / the combined test_waster_oscillates toggle-mask
+    check.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    for bit7 in (0, 1):
+        for waster_en_bit in (0, 1):
+            dut.ui_in.value = (bit7 << 7) | (waster_en_bit << 3)
+            await RisingEdge(dut.clk)
+            # 1 cycle latency from synchronous enable
+            await RisingEdge(dut.clk)
+            expected = bit7 & waster_en_bit
+            assert dut.wasters_2_en.value == expected, (
+                f"ui_in[7]={bit7}, waster_en={waster_en_bit}: "
+                f"expected wasters_2_en={expected}, got {dut.wasters_2_en.value}"
+            )

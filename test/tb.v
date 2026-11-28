@@ -89,6 +89,16 @@ module tb ();
     waster_tap_7,  waster_tap_6,  waster_tap_5,  waster_tap_4,
     waster_tap_3,  waster_tap_2,  waster_tap_1,  waster_tap_0
   };
+
+  // wasters_2's enable gating (`ui_in[7] & waster_en` in project.v) can't be
+  // isolated through the top-level pins alone, since wasters_1's sel_i mux
+  // forces group 1 fully on whenever ui_in[7]=1. Tap it directly instead.
+  // Like waster_tap_* above, synthesis flattens wasters_2 into escaped
+  // wire-name prefixes rather than real hierarchy, and its en_i port itself
+  // gets optimized away (it's pure combinational passthrough into the
+  // always block). `en[0]` is the registered form of en_i that does survive
+  // in the flattened netlist, one clock behind en_i.
+  wire wasters_2_en = user_project.\wasters_2/en[0] ;
 `endif
 
 endmodule
