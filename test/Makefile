@@ -23,7 +23,7 @@ ifneq ($(GATES),yes)
 PROJECT_SOURCES += full_adder.sv
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
-COMPILE_ARGS    += -DSIM
+COMPILE_ARGS    += -DRTLSIM
 
 else ifeq ($(TIMING), yes)
 

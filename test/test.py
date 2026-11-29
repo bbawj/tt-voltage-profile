@@ -74,6 +74,72 @@ async def test_counter_increments(dut):
     assert dut.uo_out.value.to_unsigned() > 0
 
 
+@cocotb.test(skip=not GATES)
+async def test_ro_sensor_disable_freezes_counter(dut):
+    """Disabling ro_sensor_en (ui_in[0]) forces ro_sensor.sv's ring feedback
+    low (`sig = en_i ? out_N[STAGES-1] : 0`), stopping it from toggling
+    further. counter_o - and uo_out, synced one clock behind it - should
+    then hold steady rather than keep incrementing.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 1  # ro_sensor_en
+    await ClockCycles(dut.clk, 8)
+    assert dut.uo_out.value.to_unsigned() > 0, "sensor should have counted while enabled"
+
+    dut.ui_in.value = 0
+    await ClockCycles(dut.clk, 2)  # let sensor_reading_sync settle post-disable
+    frozen = dut.uo_out.value.to_unsigned()
+    await ClockCycles(dut.clk, 8)
+    assert dut.uo_out.value.to_unsigned() == frozen, (
+        f"uo_out should stay frozen at {frozen} once ro_sensor_en is deasserted"
+    )
+
+
+@cocotb.test(skip=not GATES)
+async def test_ro_sensor_counter_wraps(dut):
+    """counter_o (src/ro_sensor.sv) is an 8-bit free-running counter clocked
+    by the ring oscillator's own edge. Given enough time it should wrap past
+    255 back down to a smaller value rather than saturating or corrupting,
+    confirming the 8-bit width is respected end-to-end through uo_out.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 1  # ro_sensor_en
+    prev = dut.uo_out.value.to_unsigned()
+    saw_wrap = False
+    for _ in range(2000):
+        await RisingEdge(dut.clk)
+        cur = dut.uo_out.value.to_unsigned()
+        if cur < prev:
+            saw_wrap = True
+            break
+        prev = cur
+    assert saw_wrap, "expected the 8-bit counter to wrap around at least once"
+
+
+@cocotb.test(skip=not GATES)
+async def test_ro_sensor_reset_clears_counter_midcount(dut):
+    """Asserting rst_n mid-count should clear ro_sensor's counter_o
+    immediately (it's an async reset: `posedge out_N[STAGES-1] or negedge
+    rst_n_i`), not just when reset happens to coincide with tb.reset()'s own
+    startup sequence.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 1  # ro_sensor_en
+    await ClockCycles(dut.clk, 8)
+    assert dut.uo_out.value.to_unsigned() > 0, "sensor should have counted before reset"
+
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 2)  # let sensor_reading_sync's own reset propagate too
+    assert dut.uo_out.value.to_unsigned() == 0, "uo_out should clear to 0 while rst_n is held low"
+    dut.rst_n.value = 1
+
+
 async def _toggle_mask(bus, n=50, step_ps=20):
     """Sample an unclocked bus over time; return a bitmask of every bit that changed.
 
@@ -221,6 +287,46 @@ async def test_tdc_retrigger_restarts_count(dut):
 
     assert (dut.uio_out.value.to_unsigned() & 0x40) == 0, (
         "retrigger should restart the count, not finish early"
+    )
+
+
+@cocotb.test()
+async def test_tdc_retrigger_after_done(dut):
+    """Retriggering en_i after a count has already completed (done=1) should
+    re-arm cleanly from the completed state: tdc.sv's `pulse` branch clears
+    done unconditionally, not just while still mid-count like
+    test_tdc_retrigger_restarts_count checks.
+    """
+    tb = TB(dut)
+    await tb.reset()
+
+    dut.ui_in.value = 0
+    await RisingEdge(dut.clk)
+    dut.ui_in.value = TDC_EN | TDC_EN_SEL
+    await ClockCycles(dut.clk, TDC_STAGES + 5)
+    assert (dut.uio_out.value.to_unsigned() & 0x40) != 0, (
+        "done should have asserted after the first full count"
+    )
+
+    # Retrigger from the completed state: drop en_i low for one cycle, then
+    # raise it again.
+    dut.ui_in.value = 0
+    await RisingEdge(dut.clk)
+    dut.ui_in.value = TDC_EN | TDC_EN_SEL
+    await RisingEdge(dut.clk)
+    await RisingEdge(dut.clk)
+    assert (dut.uio_out.value.to_unsigned() & 0x40) == 0, (
+        "retrigger from the completed state should clear done, not leave it stuck high"
+    )
+
+    for _ in range(TDC_STAGES - 1):
+        assert (dut.uio_out.value.to_unsigned() &
+                0x40) == 0, "done should stay low during the second counting window"
+        await RisingEdge(dut.clk)
+
+    await ClockCycles(dut.clk, 5)
+    assert (dut.uio_out.value.to_unsigned() & 0x40) != 0, (
+        "done should reassert once the second count reaches TDC_STAGES"
     )
 
 

@@ -32,7 +32,7 @@ module tdc #(
   // delay the rising edge before entering the carry chain. In case the
   // hamming weight is a large value, this brings it closer to the middle
   wire carry_chain_rising_edge;
-`ifdef SIM
+`ifdef RTLSIM
   assign carry_chain_rising_edge = en_i;
 `else
   delay delay (

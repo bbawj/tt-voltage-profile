@@ -20,7 +20,7 @@ module carry_chain #(
   genvar i;
   generate
     for (i = 0; i < N; i = i + 1) begin
-`ifdef SIM
+`ifdef RTLSIM
       full_adder fa (
           .a(1'b0),
           .b(1'b1),

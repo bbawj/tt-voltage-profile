@@ -58,8 +58,8 @@ pinout:
   uio[3]: "TDC_COUNT3"
   uio[4]: "TDC_COUNT4"
   uio[5]: "TDC_COUNT5"
-  uio[6]: "TDC_COUNT6"
-  uio[7]: "TDC_COUNT7"
+  uio[6]: "TDC_DONE"
+  uio[7]: "TDC_DELAY_EN"
 
 # Do not change!
 yaml_version: 6
