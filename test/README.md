@@ -32,10 +32,11 @@ The gate-level flow expects a hardened netlist at `gate_level_netlist.v`. The
 LibreLane run in this repo writes it to
 `../runs/wokwi/final/pnl/{your_module_name}.pnl.v`.
 
-To harden the project and copy that netlist in one step:
+To harden the project and copy that netlist in one step (add `TIMING=yes`; see
+below for why plain gate-level simulation doesn't work here):
 
 ```sh
-make -B GATES=yes HARDEN=yes PDK=gf180mcuD
+make -B GATES=yes TIMING=yes HARDEN=yes PDK=gf180mcuD
 ```
 
 `HARDEN=yes` runs `../tt/tt_tool.py --create-user-config --pdk $(PDK) --harden`,
@@ -45,11 +46,11 @@ which uses the `tt-support-tools` checkout in `../tt` and LibreLane. Note that
 and is not tracked by this repo; it is installed by the devcontainer or must be
 cloned manually.
 
-If you already have a hardened netlist, copy it yourself and run:
-
-```sh
-make -B GATES=yes
-```
+Plain gate-level simulation (`GATES=yes` without `TIMING=yes`) does **not**
+work for this design. It builds the cells with zero delay (`-DFUNCTIONAL`), so
+the ring oscillators become loops with no delay: the simulator keeps
+re-evaluating them at the same instant, time never advances, and the run hangs
+at the first clock edge. Use the SDF timing mode below instead.
 
 ### Gate-level simulation with SDF timing
 
@@ -61,6 +62,26 @@ This adds `-gspecify -ginterconnect`, compiles the PDK standard-cell models, and
 annotates the SDF from
 `../runs/wokwi/final/sdf/nom_tt_025C_3v30/{your_module_name}__nom_tt_025C_3v30.sdf`
 (see `tb.v`). This is the mode the tests in [test.py](test.py) are written for.
+
+Prerequisites:
+
+- An existing harden run under `../runs/wokwi/final/` (both the `pnl/` netlist
+  copied to `gate_level_netlist.v` and the `sdf/` files). To harden and
+  simulate in one step, add `HARDEN=yes PDK=gf180mcuD`.
+- `PDK_ROOT` set to your PDK install; the Makefile builds the gf180 cell-model
+  paths from it.
+- **Icarus Verilog 14 (devel).** This mode is known to work with 14.0 devel
+  (commit `3c970ad`). With Icarus 13.0, the version Tiny Tapeout's CI installs,
+  the simulation aborts inside `$sdf_annotate`
+  (`NULL handle passed to vpi_scan`).
+
+Each run also regenerates `addf_override.sdf` from the harden run's SDF (see
+[gen_addf_override_sdf.py](gen_addf_override_sdf.py)), so the carry chain gets
+real delays.
+
+Because of the Icarus version issue, CI does not run this simulation: the
+`gl_timing_test` job in `.github/workflows/gds.yaml` only posts a warning. Run
+it locally before tapeout.
 
 ### Waveform format
 
