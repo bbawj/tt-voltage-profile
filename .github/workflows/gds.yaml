@@ -43,7 +43,6 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           name: tt_submission
-          path: tt_submission
 
       - name: Set up environment variables
         working-directory: tt_submission
